@@ -41,6 +41,20 @@ def rewrite_note(editor: FileEditor, path: str, transform: Callable[[str], str])
                 raise
 
 
+def append_to_journal(
+    editor: FileEditor, date_str: str, text: str, heading: str | None = None
+) -> Dict[str, Any]:
+    """Append `text` to the journal for `date_str` (YYYY-MM-DD), creating it if needed.
+
+    Returns write_file's result plus `created`. Raises ValueError for a bad date,
+    ConflictError if the journal kept changing underneath every attempt.
+    """
+    path = f"org:{journal_rel_path(date_str)}"
+    created = editor.write_file(path, journal_template(date_str), create_only=True)
+    result = rewrite_note(editor, path, lambda content: append_to_section(content, text, heading))
+    return {**result, "created": created["status"] == "saved"}
+
+
 def _prefixed(path: str) -> str:
     """Default unprefixed paths to ORG, where current notes live."""
     return path if ":" in path else f"org:{path}"
@@ -104,17 +118,14 @@ class JournalAppendTool(_NoteWriterBase):
             return f"❌ Error: date must be YYYY-MM-DD, got '{date_str}'"
 
         try:
-            created = self.editor.write_file(path, journal_template(date_str), create_only=True)
-            result = rewrite_note(
-                self.editor, path, lambda content: append_to_section(content, text, heading)
-            )
+            result = append_to_journal(self.editor, date_str, text, heading)
         except ConflictError as e:
             return f"❌ {path} kept changing while appending; nothing written ({e})"
         except ValueError as e:
             return f"❌ Error: {e}"
 
         where = f" under '{heading}'" if heading else ""
-        new = " (created the journal)" if created["status"] == "saved" else ""
+        new = " (created the journal)" if result["created"] else ""
         return f"✅ Appended to {result['path']}{where}{new}:\n{text.strip()}"
 
 

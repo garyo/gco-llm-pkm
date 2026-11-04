@@ -32,6 +32,7 @@ MODEL_ROLES: dict[str, str] = {
     "scheduler": os.getenv("MODEL_SCHEDULER", "sonnet"),
     "self_improvement": os.getenv("MODEL_SELF_IMPROVEMENT", "sonnet"),
     "curation": os.getenv("MODEL_CURATION", "sonnet"),
+    "directives": os.getenv("MODEL_DIRECTIVES", "sonnet"),
 }
 
 

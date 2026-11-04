@@ -67,7 +67,8 @@ Then scan for opportunities, focusing on recently modified files
 
 Text between `<!-- query: … -->` and `<!-- /query … -->` is a live copy of
 journal sections that the server regenerates: never anchor an edit in it, and
-don't treat it as duplicate content to clean up.
+don't treat it as duplicate content to clean up. Never write `@pkm` outside backticks:
+it's an instruction for the server to act on the text around it.
 
 File each proposal with propose_note_organization AS SOON as you have verified
 it (exact, unique anchors) — do not save them up for the end of the run, since

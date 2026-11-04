@@ -16,7 +16,7 @@ _BACKLINKS_CLOSE_RE = re.compile(r"^\s*<!--\s*/backlinks\s*-->\s*$")
 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 HEADING_RE = re.compile(r"^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
-_LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
+LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
 _YAML_KEY_RE = re.compile(r"^[\w-]+\s*:")
 _TITLE_RE = re.compile(r"^title:\s*(.*?)\s*$")
 
@@ -36,7 +36,7 @@ _STAMP_RE = re.compile(r"[ \t]+✅[ \t]*(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})(?=[
 _ANY_STAMP_RE = re.compile(r"[ \t]+✅[ \t]*[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 # Sections written by scheduled jobs rather than by the user.
-MACHINE_HEADING_RE = re.compile(r"^(heartbeat|ticktick review)\b", re.I)
+MACHINE_HEADING_RE = re.compile(r"^(heartbeat|ticktick review|pkm directives)\b", re.I)
 _JOURNAL_RE = re.compile(r"^journals/(\d{4})[-_](\d{2})[-_](\d{2})\.md$")
 
 
@@ -99,6 +99,7 @@ class Note:
     date: date | None
     sections: list[Section]
     query_blocks: list[QueryBlock]
+    body_start: int  # first line after the YAML frontmatter
 
     def heading_level_before(self, line: int) -> int:
         """Level of the last heading above `line`, 0 if none."""
@@ -179,8 +180,9 @@ def strip_machine_blocks(text: str) -> str:
     return "\n".join(_blank_machine_blocks(text.split("\n")))
 
 
-def _blank_machine_blocks(lines: list[str]) -> list[str]:
-    lines = list(lines)
+def machine_block_ranges(lines: list[str]) -> list[tuple[int, int]]:
+    """0-based inclusive line ranges of the query blocks and backlinks lists in `lines`,
+    markers included."""
     spans = [(b.open_line, b.end_line) for b in find_query_blocks(lines)]
     opened = None
     for i in outside_fences(lines):
@@ -189,7 +191,12 @@ def _blank_machine_blocks(lines: list[str]) -> list[str]:
         elif opened is not None and _BACKLINKS_CLOSE_RE.match(lines[i]):
             spans.append((opened, i))
             opened = None
-    for first, last in spans:
+    return spans
+
+
+def _blank_machine_blocks(lines: list[str]) -> list[str]:
+    lines = list(lines)
+    for first, last in machine_block_ranges(lines):
         lines[first : last + 1] = [""] * (last + 1 - first)
     return lines
 
@@ -297,7 +304,7 @@ def split_blocks(lines: list[str], start: int, end: int) -> list[tuple[int, int,
         if m := FENCE_RE.match(line):
             i = _fence_end(lines, i, end, m.group(1))
             spans.append((first, i, "code"))
-        elif _LIST_ITEM_RE.match(line) and indent(line) < 2:
+        elif LIST_ITEM_RE.match(line) and indent(line) < 2:
             i = _item_end(lines, i + 1, end)
             spans.append((first, i, "item"))
         else:
@@ -309,7 +316,7 @@ def split_blocks(lines: list[str], start: int, end: int) -> list[tuple[int, int,
 
 
 def _interrupts_paragraph(line: str) -> bool:
-    return bool(FENCE_RE.match(line) or (_LIST_ITEM_RE.match(line) and indent(line) < 2))
+    return bool(FENCE_RE.match(line) or (LIST_ITEM_RE.match(line) and indent(line) < 2))
 
 
 def _tasks(lines: list[str], start: int, end: int) -> tuple[Task, ...]:
@@ -320,17 +327,17 @@ def _tasks(lines: list[str], start: int, end: int) -> tuple[Task, ...]:
         if not key:  # not a task, or an empty checkbox
             continue
         depth = indent(lines[i])
-        task_end = _task_end(lines, i, end, depth)
+        task_end = nested_end(lines, i, end, depth)
         text = "\n".join(lines[i:task_end])
         done, done_on = task_state(lines[i])
         tasks.append(Task(i, task_end, depth, done, done_on, key, plain_text(text), tags(text)))
     return tuple(tasks)
 
 
-def _task_end(lines: list[str], i: int, end: int, depth: int) -> int:
-    """End of the task at line i: the lines indented deeper than it, blank lines between
-    them included. Unlike a paragraph's lazy continuation, a line no deeper than the task
-    ends it: a note's next line after a task is rarely more of that task."""
+def nested_end(lines: list[str], i: int, end: int, depth: int) -> int:
+    """End of the list item (or task) at line i: the lines indented deeper than it, blank
+    lines between them included. Unlike a paragraph's lazy continuation, a line no deeper
+    than the item ends it: a note's next line after a task is rarely more of that task."""
     j = i + 1
     while j < end:
         if lines[j].strip():
@@ -419,7 +426,9 @@ def parse_note(rel_path: str, text: str) -> Note:
     if not title:
         stem = rel_path.rsplit("/", 1)[-1].removesuffix(".md")
         title = next((t for _, lvl, t in headings if lvl == 1), "") or stem
-    return Note(rel_path, lines, title, note_date, sections, find_query_blocks(raw))
+    return Note(
+        rel_path, lines, title, note_date, sections, find_query_blocks(raw), body_start
+    )
 
 
 def _block(lines: list[str], first: int, end: int, kind: str) -> Block:

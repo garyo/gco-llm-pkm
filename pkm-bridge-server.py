@@ -562,6 +562,24 @@ if not config.debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
     else:
         logger.info("Automatic query refresh off (QUERY_REFRESH=on turns it on)")
 
+# @pkm directives in notes are carried out once a note has gone unchanged for a while.
+# Like query refresh, off by default in debug mode, so a dev server doesn't act on notes
+# the production server also sees. The MCP server never runs them.
+from pkm_bridge.directives import DirectiveRunner, directives_enabled
+from pkm_bridge.directives.runner import SYSTEM_PROMPT as DIRECTIVE_SYSTEM_PROMPT
+
+directive_runner = DirectiveRunner(
+    file_editor,
+    TaskExecutor(llm_client, tool_registry, logger, system_prompt=DIRECTIVE_SYSTEM_PROMPT),
+    config.timezone,
+)
+if not config.debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+    if directives_enabled(config.debug):
+        directive_runner.start(event_manager)
+        logger.info("@pkm directives on")
+    else:
+        logger.info("@pkm directives off (PKM_DIRECTIVES=on turns them on)")
+
 # Initialize history manager for conversation truncation
 from pkm_bridge.history_manager import (
     CUT_OFF_NOTE,

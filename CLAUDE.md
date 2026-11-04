@@ -98,6 +98,7 @@ and runs `docker compose up -d --build` with a 30s log tail.
 | `pkm_bridge/embeddings/` | Voyage AI embeddings, incremental pipeline, chunking |
 | `pkm_bridge/self_improvement/` | Self-improvement agent (daily analysis, skills/rules management) |
 | `pkm_bridge/queries/` | Query blocks: live journal views inside pages (stdlib-only engine, also run by Emacs; see `doc/query-blocks-design.md`) |
+| `pkm_bridge/directives/` | `@pkm` directives: instructions typed into notes, carried out by a background agent (see `doc/pkm-directives-design.md`) |
 | `mcp_server/` | MCP protocol server for Claude.ai integration (port 8001) |
 | `config/` | Settings validation, system prompts (custom app + MCP), user context |
 | `frontend/src/` | Astro pages, components, utils (custom app UI) |

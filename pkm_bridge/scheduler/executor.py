@@ -50,7 +50,8 @@ class TaskExecutor:
             model: Model override (None = the scheduler role default).
 
         Returns:
-            Dict with keys: summary, turns_used, input_tokens (uncached),
+            Dict with keys: summary (the final reply, cut to 1000 chars), text (all of
+                            it), turns_used, input_tokens (uncached),
                             output_tokens, cache_write_tokens, cache_read_tokens,
                             cost_usd, error (str|None).
         """
@@ -221,7 +222,8 @@ class TaskExecutor:
             error = str(e)
 
         return {
-            "summary": agent_summary[:1000] if agent_summary else "",
+            "summary": agent_summary[:1000],
+            "text": agent_summary,
             "turns_used": budget.turns_used,
             "input_tokens": budget.usage.input_tokens,
             "output_tokens": budget.usage.output_tokens,

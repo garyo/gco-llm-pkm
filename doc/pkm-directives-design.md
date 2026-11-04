@@ -85,7 +85,7 @@ directive is refused, so a directive can't trigger another.
 ## Failure, record and undo
 
 - **Failed:** the directive becomes `@pkm? … — reason` and an ntfy push goes out.
-- **Done:** a line under `## PKM Directives` in the day's journal links to the section
+- **Done:** a line under `# PKM Directives` in the day's journal links to the section
   and gives the instruction and the agent's summary. When the region changed, the line is
   followed by the region's previous text in a fenced block, for undo by copy and paste.
   The fence keeps any `@pkm` or query markers in it inert.

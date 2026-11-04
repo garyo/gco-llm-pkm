@@ -581,7 +581,7 @@ def register_all_tools(server: FastMCP):
             date: Journal date, YYYY-MM-DD
             text: Markdown lines to add, e.g. '- Rehearsed for the gig'
             heading: Section to add under, e.g. 'Music' (matches any level) or
-                '## Heartbeat (14:05)' (that exact level). Case-insensitive.
+                '# Heartbeat (14:05)' (that exact level). Case-insensitive.
         """
         params: dict[str, Any] = {"date": date, "text": text}
         if heading:

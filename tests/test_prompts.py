@@ -37,7 +37,7 @@ def test_render_fills_placeholders_and_drops_maintainer_comment(config, name):
 @pytest.mark.parametrize("name", PROMPTS)
 def test_prompts_carry_the_shared_note_rules(config, name):
     text = config.render_prompt(name)
-    for rule in ("journal_append", "edit_note", "note_to_self", "## Heartbeat", "read-only"):
+    for rule in ("journal_append", "edit_note", "note_to_self", "# Heartbeat", "read-only"):
         assert rule in text
     for syntax in (
         "<!-- query: … -->",

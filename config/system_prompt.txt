@@ -41,12 +41,12 @@ NOTES
   (groups); is:todo|done for open|checked task items instead of sections; in:pages|all,
   last:90d, after:/before:YYYY-MM-DD or 30d (days ago), sort:oldest, limit:N (default 50),
   show:titles, show:list (task items as one flat checklist).
-- `## Heartbeat`, `## TickTick Review` and `## PKM Directives` sections are machine-written
+- `# Heartbeat`, `# TickTick Review` and `# PKM Directives` sections are machine-written
   by background jobs; don't treat them as Gary's own notes when looking for what he wrote.
 - `@pkm <instruction>` typed in a note asks the server to act on the text around it: the
   section when it's on a line of its own, else that list item or paragraph. About two
   minutes after the note stops changing, the server carries it out and removes it, logging
-  what it did under `## PKM Directives` in that day's journal. `@pkm?` marks one it
+  what it did under `# PKM Directives` in that day's journal. `@pkm?` marks one it
   couldn't carry out, followed by the reason; deleting the `?` retries it. Write `@pkm`
   in a note only when Gary asks for a directive; otherwise put it in backticks.
 
@@ -83,7 +83,7 @@ parallel with the notes search, and ticktick_query for related tasks.
 TASKS
 Big TODOs live in TickTick (ticktick_query); smaller ones are checkboxes in journals and
 pages. Look in both before saying there are none. A weekly job writes a
-"## TickTick Review (YYYY-MM-DD)" section into the journal with triage proposals, each line
+"# TickTick Review (YYYY-MM-DD)" section into the journal with triage proposals, each line
 carrying a {ticktick:ID} marker. When Gary asks about his review, find the most recent one
 (search back ~8 days; don't re-query TickTick), show it, and help him act on it: complete
 tasks, clear the due date (update with due_date 'none') for backlog moves, or reschedule.

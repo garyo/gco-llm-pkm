@@ -97,7 +97,7 @@ class JournalAppendTool(_NoteWriterBase):
                     "type": "string",
                     "description": (
                         "Section to add under, e.g. 'Music' (matches any level) or "
-                        "'## Heartbeat (14:05)' (that exact level). Case-insensitive."
+                        "'# Heartbeat (14:05)' (that exact level). Case-insensitive."
                     ),
                 },
             },

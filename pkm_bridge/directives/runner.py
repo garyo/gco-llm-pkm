@@ -32,7 +32,7 @@ from .parse import Directive, Region, context_for, find_directives, mark_failed,
 logger = logging.getLogger(__name__)
 
 QUIET = 120.0  # seconds a note must go unchanged before its directives run
-JOURNAL_HEADING = "## PKM Directives"
+JOURNAL_HEADING = "# PKM Directives"
 MAX_REASON = 300
 
 SYSTEM_PROMPT = """\

@@ -262,7 +262,7 @@ def test_runner_rewrites_regions_and_logs_them(org):
     assert 'Region: the section "Setlist › Notes"' in executor.prompts[1]
 
     log = journal(org)
-    assert "## PKM Directives" in log
+    assert "\n# PKM Directives\n" in log
     assert "[Setlist](../pages/songs.md#setlist): “clean this up” — Capitalized it" in log
     assert "  ```text\n  - moon river\n    - sub item\n  ```" in log
     assert find_directives(log) == []

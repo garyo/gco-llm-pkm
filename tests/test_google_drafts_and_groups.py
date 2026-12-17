@@ -10,9 +10,9 @@ from unittest.mock import MagicMock
 import pytest
 from googleapiclient.errors import HttpError
 
+from pkm_bridge.google_accounts import GMAIL, PRIMARY, GoogleAccount, GoogleConnection
 from pkm_bridge.google_gmail_client import GoogleGmailClient
 from pkm_bridge.google_oauth import GMAIL_SCOPE_READ, GMAIL_SCOPES, missing_scopes
-from pkm_bridge.tools import google_gmail, google_groups
 from pkm_bridge.tools.google_gmail import GoogleGmailTool, as_address_list
 from pkm_bridge.tools.google_groups import GoogleGroupsTool
 
@@ -22,6 +22,19 @@ GUIDE = "https://pelorus-nav.com/doc/userguide"
 
 def _token(scope: str) -> SimpleNamespace:
     return SimpleNamespace(access_token="a", refresh_token="r", scope=scope)
+
+
+GMAIL_GRANTS = [GoogleConnection(GoogleAccount(PRIMARY, "me@home.com"), GMAIL, MagicMock())]
+
+
+@pytest.fixture
+def stored_tokens(monkeypatch) -> dict:
+    """Tokens by key, which connections load instead of reading the database."""
+    tokens: dict = {}
+    monkeypatch.setattr(
+        GoogleConnection, "load_token", lambda self, log: tokens.get(self.token_key)
+    )
+    return tokens
 
 
 def _http_error(status: int) -> HttpError:
@@ -82,36 +95,39 @@ def test_as_address_list():
 
 
 class TestGmailToolDrafts:
-    def test_read_only_grant_asks_for_reconnect(self, monkeypatch):
-        monkeypatch.setattr(google_gmail, "load_gmail_token", lambda *a: _token(GMAIL_SCOPE_READ))
-        result = GoogleGmailTool(LOGGER, MagicMock()).execute(
+    def test_read_only_grant_asks_for_reconnect(self, stored_tokens):
+        stored_tokens["google_gmail"] = _token(GMAIL_SCOPE_READ)
+        result = GoogleGmailTool(LOGGER, GMAIL_GRANTS).execute(
             {"action": "create_draft", "to": ["a@x.com"], "html_body": "<p>x</p>"}
         )
-        assert "Reconnect" in result
+        assert "Reconnect via /auth/google-gmail/authorize" in result
 
     def test_creates_draft_and_reports_link(self, monkeypatch):
         client = MagicMock()
         client.create_draft.return_value = {"id": "r1", "message": {"id": "m1"}}
-        tool = GoogleGmailTool(LOGGER, MagicMock())
-        monkeypatch.setattr(tool, "get_client", lambda scopes=None: client)
+        tool = GoogleGmailTool(LOGGER, GMAIL_GRANTS)
+        monkeypatch.setattr(tool, "clients", lambda targets, scopes: ([(targets[0], client)], []))
 
         result = tool.execute(
             {"action": "create_draft", "to": "a@x.com", "subject": "S", "html_body": "<p>x</p>"}
         )
 
         assert client.create_draft.call_args.kwargs["to"] == ["a@x.com"]
-        assert "r1" in result and "compose=m1" in result and "Not sent" in result
+        assert "r1" in result and "Not sent" in result
+        assert "mail/u/me@home.com/#drafts?compose=m1" in result
 
     def test_rejects_draft_without_body(self, monkeypatch):
-        tool = GoogleGmailTool(LOGGER, MagicMock())
-        monkeypatch.setattr(tool, "get_client", lambda scopes=None: MagicMock())
+        tool = GoogleGmailTool(LOGGER, GMAIL_GRANTS)
+        monkeypatch.setattr(
+            tool, "clients", lambda targets, scopes: ([(targets[0], MagicMock())], [])
+        )
         assert "required" in tool.execute({"action": "create_draft", "to": ["a@x.com"]})
 
 
 class TestGroupsTool:
     @pytest.fixture
     def tool(self):
-        return GoogleGroupsTool(LOGGER, MagicMock())
+        return GoogleGroupsTool(LOGGER, GMAIL_GRANTS)
 
     def _service(self, error: HttpError | None = None) -> MagicMock:
         service = MagicMock()
@@ -136,8 +152,8 @@ class TestGroupsTool:
         result = tool.add_member(self._service(_http_error(403)), "g@x.com", "a@x.com", "MEMBER")
         assert "googlegroups.com" in result
 
-    def test_grant_without_group_scope_asks_for_reconnect(self, tool, monkeypatch):
-        monkeypatch.setattr(google_groups, "load_gmail_token", lambda *a: _token(GMAIL_SCOPE_READ))
+    def test_grant_without_group_scope_asks_for_reconnect(self, tool, stored_tokens):
+        stored_tokens["google_gmail"] = _token(GMAIL_SCOPE_READ)
         result = tool.execute({"action": "add_member", "group": "g@x.com", "email": "a@x.com"})
         assert "Reconnect" in result
 

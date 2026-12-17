@@ -10,26 +10,18 @@ from .http_session import HttpSession
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
+CALENDAR_SCOPES = [
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/calendar.events",
+]
+
 # One consent covers reading mail, drafting it, and managing Google Group
-# members (e.g. adding beta testers), all stored as the "google_gmail" token.
+# members (e.g. adding beta testers), all stored as the account's Gmail token.
 # gmail.compose also permits sending; the tools only ever create drafts.
 GMAIL_SCOPE_READ = "https://www.googleapis.com/auth/gmail.readonly"
 GMAIL_SCOPE_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 GROUP_MEMBER_SCOPE = "https://www.googleapis.com/auth/admin.directory.group.member"
 GMAIL_SCOPES = [GMAIL_SCOPE_READ, GMAIL_SCOPE_COMPOSE, GROUP_MEMBER_SCOPE]
-
-
-def google_credentials(access_token: str, refresh_token: Optional[str] = None):
-    """Credentials for googleapiclient, built from a stored OAuth token."""
-    from google.oauth2.credentials import Credentials
-
-    return Credentials(
-        token=access_token,
-        refresh_token=refresh_token,
-        token_uri=TOKEN_URL,
-        client_id=os.getenv("GOOGLE_CLIENT_ID"),
-        client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
-    )
 
 
 def missing_scopes(granted: Optional[str], required: list[str]) -> list[str]:
@@ -42,31 +34,34 @@ class GoogleOAuth:
     """Handle Google OAuth2 authentication flow for Google APIs.
 
     Supports multiple Google APIs (Calendar, Gmail, etc.) by parameterizing
-    scopes and redirect URI. Defaults to Calendar scopes for backward compatibility.
+    scopes and redirect URI, and multiple Google accounts by taking each
+    account's OAuth client. Defaults to Calendar scopes and the
+    GOOGLE_CLIENT_ID/GOOGLE_CLIENT_SECRET client.
     """
 
-    # Google OAuth endpoints
     AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 
-    # Default scopes (Google Calendar - backward compatible)
-    DEFAULT_SCOPES = [
-        "https://www.googleapis.com/auth/calendar",  # Full calendar access
-        "https://www.googleapis.com/auth/calendar.events",  # Events access
-    ]
-
     def __init__(
-        self, scopes: list[str] | None = None, redirect_uri_env: str = "GOOGLE_REDIRECT_URI"
+        self,
+        scopes: list[str] | None = None,
+        redirect_uri_env: str = "GOOGLE_REDIRECT_URI",
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        login_hint: str | None = None,
     ):
-        """Initialize OAuth handler with credentials from environment.
+        """Initialize OAuth handler.
 
         Args:
             scopes: OAuth scopes to request. Defaults to Calendar scopes.
             redirect_uri_env: Environment variable name for redirect URI.
+            client_id, client_secret: The OAuth client; defaults from the environment.
+            login_hint: Address Google's consent screen should preselect.
         """
-        self.client_id = os.getenv("GOOGLE_CLIENT_ID")
-        self.client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+        self.client_id = client_id or os.getenv("GOOGLE_CLIENT_ID")
+        self.client_secret = client_secret or os.getenv("GOOGLE_CLIENT_SECRET")
         self.redirect_uri = os.getenv(redirect_uri_env)
-        self.scopes = scopes or self.DEFAULT_SCOPES
+        self.scopes = scopes or CALENDAR_SCOPES
+        self.login_hint = login_hint
         self.http = HttpSession()
 
         if not all([self.client_id, self.client_secret, self.redirect_uri]):
@@ -97,10 +92,24 @@ class GoogleOAuth:
             "state": state,
             "prompt": "consent",  # Force consent to ensure refresh token
         }
+        if self.login_hint:
+            params["login_hint"] = self.login_hint
 
         url = f"{self.AUTHORIZE_URL}?{urlencode(params)}"
 
         return {"url": url, "state": state}
+
+    def credentials(self, access_token: str, refresh_token: Optional[str] = None):
+        """Credentials for googleapiclient, built from a token this client issued."""
+        from google.oauth2.credentials import Credentials
+
+        return Credentials(
+            token=access_token,
+            refresh_token=refresh_token,
+            token_uri=TOKEN_URL,
+            client_id=self.client_id,
+            client_secret=self.client_secret,
+        )
 
     def exchange_code(self, code: str) -> Dict[str, any]:
         """Exchange authorization code for access token.

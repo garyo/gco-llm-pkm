@@ -309,30 +309,17 @@ def build_registry(config: Config, logger: logging.Logger) -> ToolRegistry:
     except (ValueError, ImportError) as e:
         logger.info(f"TickTick not configured: {e}")
 
-    # Google Calendar (optional)
-    try:
-        from pkm_bridge.google_oauth import GoogleOAuth
-        from pkm_bridge.tools.google_calendar import GoogleCalendarTool
+    # Google Calendar and Gmail (optional), for each configured account
+    from pkm_bridge.google_accounts import CALENDAR, GMAIL, google_connections
+    from pkm_bridge.tools.google_calendar import GoogleCalendarTool
+    from pkm_bridge.tools.google_gmail import GoogleGmailTool
 
-        google_oauth = GoogleOAuth()
-        registry.register(GoogleCalendarTool(logger, google_oauth))
+    if calendar := google_connections(CALENDAR):
+        registry.register(GoogleCalendarTool(logger, calendar))
         logger.info("Google Calendar tool registered")
-    except (ValueError, ImportError) as e:
-        logger.info(f"Google Calendar not configured: {e}")
-
-    # Gmail (optional)
-    try:
-        from pkm_bridge.google_oauth import GMAIL_SCOPES, GoogleOAuth
-        from pkm_bridge.tools.google_gmail import GoogleGmailTool
-
-        gmail_oauth = GoogleOAuth(
-            scopes=GMAIL_SCOPES,
-            redirect_uri_env="GOOGLE_GMAIL_REDIRECT_URI",
-        )
-        registry.register(GoogleGmailTool(logger, gmail_oauth))
+    if gmail := google_connections(GMAIL):
+        registry.register(GoogleGmailTool(logger, gmail))
         logger.info("Gmail tool registered")
-    except (ValueError, ImportError) as e:
-        logger.info(f"Gmail not configured: {e}")
 
     # Semantic search (optional — needs Voyage + DB)
     try:

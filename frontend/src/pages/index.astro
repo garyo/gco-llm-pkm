@@ -803,18 +803,23 @@ import EditorInterface from '../components/EditorInterface.astro';
 
   // Append a re-auth banner inline in the chat. Shown when a tool call
   // hits an unusable OAuth grant; user can click to reconnect immediately.
-  function appendAuthBanner(provider: string) {
+  // `account` identifies an extra Google account; the primary one has none.
+  function appendAuthBanner(provider: string, account?: string) {
     const div = document.createElement('div');
     div.className = 'message system bg-yellow-50 border border-yellow-300 rounded p-3 my-2';
-    const label = ({
+    const service = ({
       'ticktick': 'TickTick',
       'google-calendar': 'Google Calendar',
       'google_calendar': 'Google Calendar',
       'google-gmail': 'Gmail',
       'google_gmail': 'Gmail',
     } as Record<string, string>)[provider] || provider;
-    const authorizePath = `/auth/${provider.replace('_', '-')}/authorize`;
-    const url = authToken ? `${authorizePath}?token=${encodeURIComponent(authToken)}` : authorizePath;
+    const label = account ? `${service} (${account})` : service;
+    const params = new URLSearchParams();
+    if (account) params.set('account', account);
+    if (authToken) params.set('token', authToken);
+    const query = params.toString();
+    const url = `/auth/${provider.replace('_', '-')}/authorize${query ? `?${query}` : ''}`;
     div.innerHTML = `
       <div class="flex items-center justify-between gap-3 flex-wrap">
         <span class="text-sm text-gray-800">⚠️ <strong>${escapeHtml(label)}</strong> needs re-authorization to continue.</span>
@@ -1202,7 +1207,7 @@ import EditorInterface from '../components/EditorInterface.astro';
           } else if (event.type === 'tool_result') {
             updateToolCallBlock(event.id, !!event.ok, event.preview || '', event.duration_ms);
           } else if (event.type === 'auth_required') {
-            appendAuthBanner(event.provider);
+            appendAuthBanner(event.provider, event.account);
             checkIntegrationsStatus();
           }
           // 'keepalive' events only exist to keep bytes flowing through proxies

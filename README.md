@@ -124,6 +124,13 @@ Connect your Google Calendar to query and manage events through natural language
 - "Find all events about the PKM project"
 - "Create an event: Team standup tomorrow 9am-9:30am"
 
+**More Google accounts:** list them in `GOOGLE_EXTRA_ACCOUNTS` (e.g. `work`) with
+`GOOGLE_WORK_EMAIL` and, if the account needs its own OAuth client,
+`GOOGLE_WORK_CLIENT_ID`/`GOOGLE_WORK_CLIENT_SECRET`; see `.env.example`. Each account
+connects separately in Settings. Reads of mail and of each account's primary calendar
+cover every connected account; drafts and calendar writes go to the primary account
+unless Claude is told (or infers) another.
+
 **Benefits:**
 - Single OAuth client works for both dev and production
 - Read and write access to your calendar

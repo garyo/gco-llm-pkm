@@ -1,7 +1,6 @@
 """Google Calendar API client for event management."""
 
 import logging
-import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -56,23 +55,9 @@ def _rfc3339_utc(dt: datetime) -> str:
 class GoogleCalendarClient:
     """Client for Google Calendar API."""
 
-    def __init__(self, access_token: str, refresh_token: Optional[str] = None):
-        """Initialize Google Calendar client.
-
-        Args:
-            access_token: OAuth access token
-            refresh_token: Optional OAuth refresh token
-        """
-        # Create credentials object
-        self.credentials = Credentials(
-            token=access_token,
-            refresh_token=refresh_token,
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=os.getenv("GOOGLE_CLIENT_ID"),
-            client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
-        )
-
-        # Build Calendar API service
+    def __init__(self, credentials: Credentials):
+        """Initialize Google Calendar client from google.oauth2 Credentials."""
+        self.credentials = credentials
         self.service = build("calendar", "v3", credentials=self.credentials)
 
     def list_calendars(self) -> List[Dict[str, Any]]:

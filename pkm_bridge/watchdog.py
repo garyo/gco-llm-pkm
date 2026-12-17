@@ -56,6 +56,13 @@ SERVICE_LABELS = {
 }
 
 
+def service_label(service: str) -> str:
+    """A token key's label; extra Google accounts' keys end in ":<account>"."""
+    base, _, account = service.partition(":")
+    label = SERVICE_LABELS.get(base, base)
+    return f"{label} ({account})" if account else label
+
+
 @dataclass(frozen=True)
 class Alert:
     key: str  # identifies the condition, for deduplication
@@ -190,7 +197,7 @@ def check_runs(snap: Snapshot) -> list[Alert]:
 def check_tokens(snap: Snapshot) -> list[Alert]:
     alerts = []
     for token in snap.tokens:
-        label = SERVICE_LABELS.get(token.service, token.service)
+        label = service_label(token.service)
         if token.refresh_error:
             alerts.append(
                 Alert(

@@ -1,4 +1,4 @@
-import type { OAuthStatus, LearnedRule, SystemPrompt } from '../types';
+import type { Integration, OAuthStatus, LearnedRule, SystemPrompt } from '../types';
 import { getAuthHeaders, fetchWithTimeout } from '../utils';
 import { handle401 } from '../auth';
 
@@ -13,15 +13,21 @@ async function authFetch(url: string, options: RequestInit = {}, timeout = 15000
 
 // --- OAuth ---
 
-export async function getOAuthStatus(service: string): Promise<OAuthStatus> {
-  const res = await authFetch(`/auth/${service}/status`);
-  if (!res.ok) throw new Error(`Failed to get ${service} status: ${res.status}`);
+export async function getIntegrations(): Promise<Integration[]> {
+  const res = await authFetch('/api/integrations/status');
+  if (!res.ok) throw new Error(`Failed to list connections: ${res.status}`);
+  return (await res.json()).integrations;
+}
+
+export async function getOAuthStatus(integration: Integration): Promise<OAuthStatus> {
+  const res = await authFetch(integration.status_url);
+  if (!res.ok) throw new Error(`Failed to get ${integration.label} status: ${res.status}`);
   return res.json();
 }
 
-export async function disconnectOAuth(service: string): Promise<void> {
-  const res = await authFetch(`/auth/${service}/disconnect`, { method: 'POST' });
-  if (!res.ok) throw new Error(`Failed to disconnect ${service}: ${res.status}`);
+export async function disconnectOAuth(integration: Integration): Promise<void> {
+  const res = await authFetch(integration.disconnect_url, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed to disconnect ${integration.label}: ${res.status}`);
 }
 
 // --- System Prompts ---

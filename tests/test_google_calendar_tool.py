@@ -43,7 +43,7 @@ class TestParseTimeBounds:
 def test_list_range_for_a_single_day_asks_for_that_day(tool, monkeypatch):
     client = MagicMock()
     client.get_events.return_value = EventList(events=[], total=0)
-    monkeypatch.setattr(tool, "get_client", lambda: client)
+    monkeypatch.setattr(tool, "clients", lambda targets: ([(None, client)], []))
     monkeypatch.setenv("TIMEZONE", "America/New_York")
 
     tool.execute({"action": "list_range", "time_min": "2026-09-27", "time_max": "2026-09-27"})

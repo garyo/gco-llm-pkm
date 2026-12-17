@@ -1,6 +1,7 @@
 """Background embedding service for periodic note embedding."""
 
 import hashlib
+import logging
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -347,7 +348,7 @@ def find_note_files(directories: list[Path], logger=None) -> list[Path]:
 
 def embed_gmail_messages(
     voyage_client: VoyageClient,
-    gmail_oauth,
+    gmail,
     db,
     days_back: int = 7,
     max_emails: int = 200,
@@ -357,7 +358,7 @@ def embed_gmail_messages(
 
     Args:
         voyage_client: Voyage AI client
-        gmail_oauth: GoogleOAuth instance for Gmail
+        gmail: GoogleConnection for one account's Gmail
         db: Database session
         days_back: How many days back to fetch emails
         max_emails: Maximum emails to process
@@ -366,7 +367,6 @@ def embed_gmail_messages(
     Returns:
         Dictionary with stats
     """
-    from pkm_bridge.db_repository import OAuthRepository
     from pkm_bridge.google_gmail_client import GoogleGmailClient
 
     def log(msg):
@@ -375,20 +375,18 @@ def embed_gmail_messages(
 
     stats = {"gmail_embedded": 0, "gmail_skipped": 0, "gmail_errors": 0}
 
-    if not gmail_oauth:
-        return stats
-
-    # Get Gmail token
     try:
-        token = OAuthRepository.refresh_if_expired(db, "google_gmail", gmail_oauth, logger)
+        token = gmail.load_token(logger or logging.getLogger(__name__))
         if not token:
-            log("Gmail not connected or its token could not be refreshed; skipping email")
+            log(f"{gmail.label} not connected or its token could not be refreshed; skipping")
             return stats
 
-        client = GoogleGmailClient(token.access_token, token.refresh_token)
+        client = GoogleGmailClient(gmail.credentials(token))
     except Exception as e:
-        log(f"Error initializing Gmail client for embedding: {e}")
+        log(f"Error initializing {gmail.label} client for embedding: {e}")
         return stats
+    # The primary account's paths predate other accounts, so they carry no key.
+    path_prefix = "gmail://" if gmail.account.is_primary else f"gmail://{gmail.account.key}/"
 
     # Search for recent important emails only (Gmail's yellow flag)
     from datetime import datetime, timedelta
@@ -421,7 +419,7 @@ def embed_gmail_messages(
         for msg_stub in all_messages:
             try:
                 msg_id = msg_stub["id"]
-                synthetic_path = f"gmail://{msg_id}"
+                synthetic_path = f"{path_prefix}{msg_id}"
 
                 # Fetch full message
                 msg = client.get_message(msg_id)
@@ -511,7 +509,7 @@ def embed_gmail_messages(
         log(f"Error fetching Gmail messages for embedding: {e}")
 
     log(
-        f"📧 Gmail embedding complete: {stats['gmail_embedded']} embedded, "
+        f"📧 {gmail.label} embedding complete: {stats['gmail_embedded']} embedded, "
         f"{stats['gmail_skipped']} skipped, {stats['gmail_errors']} errors"
     )
     return stats
@@ -568,7 +566,7 @@ def reconcile_deleted_files(
 
 
 def run_incremental_embedding(
-    logger, voyage_client: VoyageClient, config: Config = None, gmail_oauth=None
+    logger, voyage_client: VoyageClient, config: Config = None, gmail_connections=()
 ) -> dict:
     """Run incremental embedding (only changed files).
 
@@ -578,7 +576,7 @@ def run_incremental_embedding(
         logger: Logger instance
         voyage_client: Voyage AI client
         config: Optional config (will create if not provided)
-        gmail_oauth: Optional GoogleOAuth instance for Gmail embedding
+        gmail_connections: GoogleConnections whose recent important mail to embed
 
     Returns:
         Dictionary with stats (embedded_count, skipped_count, error_count)
@@ -635,9 +633,9 @@ def run_incremental_embedding(
             )
         deleted_count = reconcile_deleted_files(files, db, logger, scanned_dirs=complete_dirs)
 
-        # Embed recent Gmail messages (if connected)
-        if gmail_oauth:
-            gmail_stats = embed_gmail_messages(voyage_client, gmail_oauth, db, logger=logger)
+        # Embed recent Gmail messages from each connected account
+        for gmail in gmail_connections:
+            gmail_stats = embed_gmail_messages(voyage_client, gmail, db, logger=logger)
             embedded_count += gmail_stats.get("gmail_embedded", 0)
             skipped_count += gmail_stats.get("gmail_skipped", 0)
             error_count += gmail_stats.get("gmail_errors", 0)

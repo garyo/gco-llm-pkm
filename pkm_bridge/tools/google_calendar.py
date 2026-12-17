@@ -4,12 +4,29 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Optional
 
-from pkm_bridge.database import get_db
-from pkm_bridge.db_repository import OAuthRepository
+from pkm_bridge.google_accounts import (
+    GoogleConnection,
+    accounts_help,
+    authorized_clients,
+    by_account,
+    select_connections,
+)
 from pkm_bridge.google_calendar_client import EventList, GoogleCalendarClient
-from pkm_bridge.google_oauth import GoogleOAuth
 from pkm_bridge.timezones import context_timezone, resolve_timezone
 from pkm_bridge.tools.base import BaseTool
+
+ACTIONS = [
+    "list_calendars",
+    "list_today",
+    "list_week",
+    "list_range",
+    "create",
+    "update",
+    "delete",
+    "search",
+    "quick_add",
+]
+WRITE_ACTIONS = ("create", "update", "delete", "quick_add")
 
 
 def _is_date_only(value: str) -> bool:
@@ -23,15 +40,11 @@ def _is_date_only(value: str) -> bool:
 class GoogleCalendarTool(BaseTool):
     """Tool for querying and managing Google Calendar events."""
 
-    def __init__(self, logger: logging.Logger, oauth_handler: Optional[GoogleOAuth] = None):
-        """Initialize Google Calendar tool.
-
-        Args:
-            logger: Logger instance
-            oauth_handler: Optional GoogleOAuth instance
-        """
+    def __init__(
+        self, logger: logging.Logger, connections: Optional[list[GoogleConnection]] = None
+    ):
         super().__init__(logger)
-        self.oauth_handler = oauth_handler
+        self.connections = connections or []
 
     @property
     def name(self) -> str:
@@ -64,8 +77,11 @@ to access specific calendars.
 IMPORTANT: To update or delete an event, first search for it to get its event_id.
 The search results include [ID: xxx] which is the event_id needed for updates/deletes.
 
-Connection status: Check /auth/google-calendar/status. If not connected, user needs to visit
-/auth/google-calendar/authorize."""
+Without `account`, reads of the primary calendar cover every connected account; writes,
+and reads of a calendar_id, use the default account. An event or calendar ID belongs to
+the account it was listed under: pass that account to update or delete it.""" + accounts_help(
+            self.connections
+        )
 
     @property
     def input_schema(self) -> Dict[str, Any]:
@@ -75,18 +91,13 @@ Connection status: Check /auth/google-calendar/status. If not connected, user ne
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": [
-                        "list_calendars",
-                        "list_today",
-                        "list_week",
-                        "list_range",
-                        "create",
-                        "update",
-                        "delete",
-                        "search",
-                        "quick_add",
-                    ],
+                    "enum": ACTIONS,
                     "description": "Action to perform",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "Google account: its address, domain or key "
+                    "(default: all accounts for reads of the primary calendar, else the first)",
                 },
                 "summary": {
                     "type": "string",
@@ -154,30 +165,11 @@ Connection status: Check /auth/google-calendar/status. If not connected, user ne
             "required": ["action"],
         }
 
-    def get_client(self) -> Optional[GoogleCalendarClient]:
-        """Get authenticated Google Calendar client.
-
-        Returns:
-            GoogleCalendarClient if authenticated, None otherwise
-        """
-        if not self.oauth_handler:
-            return None
-
-        try:
-            db = get_db()
-            try:
-                token = OAuthRepository.refresh_if_expired(
-                    db, "google_calendar", self.oauth_handler, self.logger
-                )
-            finally:
-                db.close()
-            if not token:
-                return None
-            return GoogleCalendarClient(token.access_token, token.refresh_token)
-
-        except Exception as e:
-            self.logger.error(f"Error getting Google Calendar client: {e}")
-            return None
+    def clients(
+        self, targets: list[GoogleConnection]
+    ) -> tuple[list[tuple[GoogleConnection, GoogleCalendarClient]], list[str]]:
+        """Calendar clients for the usable `targets`, plus why any others aren't usable."""
+        return authorized_clients(targets, [], GoogleCalendarClient, self.logger)
 
     def parse_time_bounds(
         self, params: Dict[str, Any], user_timezone: Optional[str]
@@ -248,22 +240,46 @@ Connection status: Check /auth/google-calendar/status. If not connected, user ne
         if not action:
             return "Error: 'action' parameter is required"
 
-        client = self.get_client()
+        if action not in ACTIONS:
+            return f"Error: Unknown action: {action}"
 
-        if not client:
-            return (
-                "Google Calendar not connected. Please connect via /auth/google-calendar/authorize"
-            )
+        user_timezone = context_timezone(context)
+        try:
+            time_min, time_max = self.parse_time_bounds(params, user_timezone)
+        except ValueError as e:
+            return f"Error: Invalid date format: {e}"
 
         try:
-            calendar_id = params.get("calendar_id", "primary")
-            user_timezone = context_timezone(context)
-            newest_first = params.get("order", "newest_first") == "newest_first"
+            targets = select_connections(self.connections, params.get("account"))
+        except ValueError as e:
+            return f"Error: {e}"
+        if action in WRITE_ACTIONS or params.get("calendar_id", "primary") != "primary":
+            targets = targets[:1]
+        clients, problems = self.clients(targets)
+        if not clients:
+            return "\n".join(problems) or "Google Calendar is not configured."
 
-            try:
-                time_min, time_max = self.parse_time_bounds(params, user_timezone)
-            except ValueError as e:
-                return f"Error: Invalid date format: {e}"
+        result = by_account(
+            [
+                (conn, self.run(client, action, params, user_timezone, time_min, time_max))
+                for conn, client in clients
+            ]
+        )
+        return "\n\n".join([result, *problems])
+
+    def run(
+        self,
+        client: GoogleCalendarClient,
+        action: str,
+        params: Dict[str, Any],
+        user_timezone: Optional[str],
+        time_min: Optional[datetime],
+        time_max: Optional[datetime],
+    ) -> str:
+        """One action against one account's calendars."""
+        try:
+            calendar_id = params.get("calendar_id", "primary")
+            newest_first = params.get("order", "newest_first") == "newest_first"
 
             if action == "list_calendars":
                 self.logger.info("Executing list_calendars action")
@@ -441,8 +457,7 @@ Connection status: Check /auth/google-calendar/status. If not connected, user ne
                 event = client.quick_add_event(text, calendar_id=calendar_id)
                 return f"✓ Created event: {event.get('summary', text)}"
 
-            else:
-                return f"Error: Unknown action: {action}"
+            return f"Error: Unknown action: {action}"
 
         except Exception as e:
             self.logger.error(f"Google Calendar error ({action}): {e}", exc_info=True)

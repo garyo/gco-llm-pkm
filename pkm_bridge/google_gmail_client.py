@@ -10,8 +10,6 @@ from typing import Any, Dict, List, Optional
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from pkm_bridge.google_oauth import google_credentials
-
 # Get logger
 logger = logging.getLogger(__name__)
 
@@ -19,15 +17,9 @@ logger = logging.getLogger(__name__)
 class GoogleGmailClient:
     """Client for the Google Gmail API: reads mail and creates (never sends) drafts."""
 
-    def __init__(self, access_token: str, refresh_token: Optional[str] = None):
-        """Initialize Google Gmail client.
-
-        Args:
-            access_token: OAuth access token
-            refresh_token: Optional OAuth refresh token
-        """
-        self.credentials = google_credentials(access_token, refresh_token)
-
+    def __init__(self, credentials: Any):
+        """Initialize Google Gmail client from google.oauth2 Credentials."""
+        self.credentials = credentials
         self.service = build("gmail", "v1", credentials=self.credentials)
 
     def list_labels(self) -> List[Dict[str, Any]]:

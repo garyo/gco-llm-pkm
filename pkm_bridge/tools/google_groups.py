@@ -1,24 +1,24 @@
 """Google Groups membership tool (Admin SDK Directory API).
 
 Works only on groups in the user's Workspace domains; consumer
-@googlegroups.com groups have no membership API. Rides on the Gmail OAuth
-grant (see GMAIL_SCOPES), so no separate connection is needed.
+@googlegroups.com groups have no membership API. Rides on each account's
+Gmail OAuth grant (see GMAIL_SCOPES), so no separate connection is needed.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
-from pkm_bridge.google_oauth import (
-    GROUP_MEMBER_SCOPE,
-    GoogleOAuth,
-    google_credentials,
-    missing_scopes,
+from pkm_bridge.google_accounts import (
+    GoogleConnection,
+    accounts_help,
+    authorized,
+    select_connections,
 )
+from pkm_bridge.google_oauth import GROUP_MEMBER_SCOPE
 from pkm_bridge.tools.base import BaseTool
-from pkm_bridge.tools.google_gmail import RECONNECT_HINT, load_gmail_token
 
 ROLES = ["MEMBER", "MANAGER", "OWNER"]
 
@@ -26,9 +26,9 @@ ROLES = ["MEMBER", "MANAGER", "OWNER"]
 class GoogleGroupsTool(BaseTool):
     """Add members to Google Workspace groups (e.g. a beta-tester group)."""
 
-    def __init__(self, logger: logging.Logger, oauth_handler: Optional[GoogleOAuth] = None):
+    def __init__(self, logger: logging.Logger, connections: list[GoogleConnection]):
         super().__init__(logger)
-        self.oauth_handler = oauth_handler
+        self.connections = connections
 
     @property
     def name(self) -> str:
@@ -39,7 +39,8 @@ class GoogleGroupsTool(BaseTool):
         return """Manage Google Workspace group membership. Actions:
 - add_member: add an email address to a group (idempotent; reports if already a member)
 
-Only groups on the user's own Workspace domain work, not @googlegroups.com groups."""
+Only groups on the user's own Workspace domain work, not @googlegroups.com groups.
+Without `account`, the account on the group's domain is used.""" + accounts_help(self.connections)
 
     @property
     def input_schema(self) -> Dict[str, Any]:
@@ -50,6 +51,11 @@ Only groups on the user's own Workspace domain work, not @googlegroups.com group
                 "group": {"type": "string", "description": "Group email address"},
                 "email": {"type": "string", "description": "Member email address"},
                 "role": {"type": "string", "enum": ROLES, "description": "Default MEMBER"},
+                "account": {
+                    "type": "string",
+                    "description": "Google account that administers the group "
+                    "(default: the one on the group's domain)",
+                },
             },
             "required": ["action", "group", "email"],
         }
@@ -66,18 +72,24 @@ Only groups on the user's own Workspace domain work, not @googlegroups.com group
         if role not in ROLES:
             return f"Error: role must be one of {', '.join(ROLES)}"
 
-        token = load_gmail_token(self.oauth_handler, self.logger)
-        if not token:
-            return "Google not connected. Please connect via /auth/google-gmail/authorize"
-        if missing_scopes(token.scope, [GROUP_MEMBER_SCOPE]):
-            return f"The Google connection lacks group-membership access. {RECONNECT_HINT}"
+        try:
+            conn = self.choose_connection(group, params.get("account"))
+        except ValueError as e:
+            return f"Error: {e}"
+        tokens, problems = authorized([conn], [GROUP_MEMBER_SCOPE], self.logger)
+        if not tokens:
+            return problems[0]
 
-        service = build(
-            "admin",
-            "directory_v1",
-            credentials=google_credentials(token.access_token, token.refresh_token),
-        )
+        service = build("admin", "directory_v1", credentials=conn.credentials(tokens[0][1]))
         return self.add_member(service, group, email, role)
+
+    def choose_connection(self, group: str, account: str | None) -> GoogleConnection:
+        """The named account, else the one on the group's domain, else the default."""
+        if account:
+            return select_connections(self.connections, account)[0]
+        domain = group.rpartition("@")[2]
+        same_domain = [c for c in self.connections if domain and c.account.matches(domain)]
+        return (same_domain or self.connections)[0]
 
     def add_member(self, service: Any, group: str, email: str, role: str) -> str:
         try:

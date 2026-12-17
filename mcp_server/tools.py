@@ -109,38 +109,22 @@ def _build_tool_registry() -> None:
     except Exception as e:
         logger.info(f"TickTick not available: {e}")
 
-    # Optional: Google Calendar (reads credentials from env vars internally)
+    # Optional: Google Calendar and Gmail, for each configured account
     try:
-        from pkm_bridge.google_oauth import GoogleOAuth
+        from pkm_bridge.google_accounts import CALENDAR, GMAIL, google_connections
         from pkm_bridge.tools.google_calendar import GoogleCalendarTool
-
-        google_oauth = GoogleOAuth(
-            scopes=[
-                "https://www.googleapis.com/auth/calendar",
-                "https://www.googleapis.com/auth/calendar.events",
-            ],
-            redirect_uri_env="GOOGLE_REDIRECT_URI",
-        )
-        registry.register(GoogleCalendarTool(tool_logger, google_oauth))
-        logger.info("Google Calendar tool registered")
-    except Exception as e:
-        logger.info(f"Google Calendar not available: {e}")
-
-    # Optional: Google Gmail
-    try:
-        from pkm_bridge.google_oauth import GMAIL_SCOPES, GoogleOAuth
         from pkm_bridge.tools.google_gmail import GoogleGmailTool
         from pkm_bridge.tools.google_groups import GoogleGroupsTool
 
-        google_gmail_oauth = GoogleOAuth(
-            scopes=GMAIL_SCOPES,
-            redirect_uri_env="GOOGLE_GMAIL_REDIRECT_URI",
-        )
-        registry.register(GoogleGmailTool(tool_logger, google_gmail_oauth))
-        registry.register(GoogleGroupsTool(tool_logger, google_gmail_oauth))
-        logger.info("Google Gmail and Groups tools registered")
+        if calendar := google_connections(CALENDAR):
+            registry.register(GoogleCalendarTool(tool_logger, calendar))
+            logger.info("Google Calendar tool registered")
+        if gmail := google_connections(GMAIL):
+            registry.register(GoogleGmailTool(tool_logger, gmail))
+            registry.register(GoogleGroupsTool(tool_logger, gmail))
+            logger.info("Google Gmail and Groups tools registered")
     except Exception as e:
-        logger.info(f"Google Gmail not available: {e}")
+        logger.info(f"Google tools not available: {e}")
 
     # Optional: Semantic search (needs pgvector + Voyage)
     try:
@@ -724,19 +708,23 @@ def register_all_tools(server: FastMCP):
     # --- Google: Gmail search and drafts, group membership ---
 
     @mcp.tool()
-    def gmail_search(query: str, max_results: int = 20) -> str:
+    def gmail_search(query: str, max_results: int = 20, account: str | None = None) -> str:
         """Search Gmail (read-only) with Gmail search syntax; returns message summaries.
 
+        Searches every connected Google account, each under its own header, unless
+        `account` picks one.
         Drafts are included, so e.g. "to:a@example.com (in:sent OR in:drafts)" checks
         whether someone was already written to.
 
         Args:
             query: Gmail search query, e.g. "from:alice subject:meeting after:2026/01/01"
-            max_results: Maximum messages (default 20, max 50)
+            max_results: Maximum messages per account (default 20, max 50)
+            account: Only this account: its address, domain or key
         """
-        return _execute_tool(
-            "google_gmail", {"action": "search", "query": query, "max_results": max_results}
-        )
+        params: dict = {"action": "search", "query": query, "max_results": max_results}
+        if account:
+            params["account"] = account
+        return _execute_tool("google_gmail", params)
 
     @mcp.tool()
     def gmail_create_draft(
@@ -746,8 +734,12 @@ def register_all_tools(server: FastMCP):
         text_body: str | None = None,
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
+        account: str | None = None,
     ) -> str:
         """Create a Gmail draft for Gary to review and send. Never sends.
+
+        The draft goes in the default (first) Google account unless `account` picks
+        another; draft from the account the conversation belongs to.
 
         Links are stored exactly as written, unlike the claude.ai Gmail connector,
         which rewrites them through google.com/url redirects. Prefer html_body; a
@@ -760,6 +752,7 @@ def register_all_tools(server: FastMCP):
             text_body: Plain-text body (optional alternative or sole body)
             cc: Cc addresses
             bcc: Bcc addresses
+            account: Account to draft in: its address, domain or key
         """
         params: dict = {"action": "create_draft", "to": to, "subject": subject}
         for key, value in (
@@ -767,6 +760,7 @@ def register_all_tools(server: FastMCP):
             ("text_body", text_body),
             ("cc", cc),
             ("bcc", bcc),
+            ("account", account),
         ):
             if value is not None:
                 params[key] = value
@@ -776,8 +770,9 @@ def register_all_tools(server: FastMCP):
     def google_group_add_member(group: str, email: str, role: str = "MEMBER") -> str:
         """Add an email address to a Google Workspace group. Idempotent.
 
-        Only groups on Gary's Workspace domain work (e.g. pelorus-nav@oberbrunner.com,
-        the Play Store beta-tester group), not @googlegroups.com groups.
+        Only groups on Gary's Workspace domains work (e.g. pelorus-nav@oberbrunner.com,
+        the Play Store beta-tester group), not @googlegroups.com groups. The account on
+        the group's domain manages it.
 
         Args:
             group: Group email address

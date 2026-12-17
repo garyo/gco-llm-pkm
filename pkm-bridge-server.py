@@ -35,14 +35,13 @@ A modular server providing Claude API access to Personal Knowledge Management fi
 import json
 import os
 import re
-import secrets
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Iterable
 
 from anthropic import Anthropic
 from flask import (
@@ -107,9 +106,13 @@ from pkm_bridge.events import event_manager
 
 # Import self-improvement components
 from pkm_bridge.feedback_capture import capture_feedback, check_previous_correction
-
-# Import Google Calendar components
-from pkm_bridge.google_oauth import GMAIL_SCOPES, GoogleOAuth
+from pkm_bridge.google_accounts import (
+    CALENDAR,
+    GMAIL,
+    PRIMARY,
+    GoogleConnection,
+    google_connections,
+)
 from pkm_bridge.job_lock import run_exclusive, start_exclusive
 from pkm_bridge.logging_config import quiet_health_checks, setup_logging
 
@@ -239,8 +242,8 @@ else:
 
 def _run_embedding() -> None:
     """One incremental embedding pass; callers hold the "embedding" job lock."""
-    gmail_oauth = globals().get("google_gmail_oauth")
-    stats = run_incremental_embedding(logger, voyage_client, config, gmail_oauth)
+    gmail = globals().get("google_gmail_connections", [])
+    stats = run_incremental_embedding(logger, voyage_client, config, gmail)
     record_job_finished(EMBEDDING_JOB, stats)
 
 
@@ -380,24 +383,12 @@ try:
 except ValueError as e:
     logger.info(f"TickTick not configured: {e}")
 
-# Initialize Google Calendar OAuth handler (optional - only if configured)
-google_oauth = None
-try:
-    google_oauth = GoogleOAuth()
-    logger.info("Google Calendar OAuth handler initialized")
-except ValueError as e:
-    logger.info(f"Google Calendar not configured: {e}")
-
-# Initialize Google Gmail OAuth handler (optional - only if configured)
-google_gmail_oauth = None
-try:
-    google_gmail_oauth = GoogleOAuth(
-        scopes=GMAIL_SCOPES,
-        redirect_uri_env="GOOGLE_GMAIL_REDIRECT_URI",
-    )
-    logger.info("Google Gmail OAuth handler initialized")
-except ValueError as e:
-    logger.info(f"Google Gmail not configured: {e}")
+# Google OAuth grants (optional): Calendar and Gmail for each configured account
+google_calendar_connections = google_connections(CALENDAR)
+google_gmail_connections = google_connections(GMAIL)
+_google_grants: list[GoogleConnection] = google_calendar_connections + google_gmail_connections
+for _grant in _google_grants:
+    logger.info(f"{_grant.label} OAuth handler initialized")
 
 # Initialize rate limiter
 limiter = Limiter(
@@ -462,15 +453,14 @@ if ticktick_oauth:
     tool_registry.register(TickTickTool(logger, ticktick_oauth))
     logger.info("TickTick tool registered")
 
-# Register Google Calendar tool if configured
-if google_oauth:
-    tool_registry.register(GoogleCalendarTool(logger, google_oauth))
+# Register Google tools for whichever accounts are configured
+if google_calendar_connections:
+    tool_registry.register(GoogleCalendarTool(logger, google_calendar_connections))
     logger.info("Google Calendar tool registered")
 
-# Register Google Gmail tool if configured
-if google_gmail_oauth:
-    tool_registry.register(GoogleGmailTool(logger, google_gmail_oauth))
-    tool_registry.register(GoogleGroupsTool(logger, google_gmail_oauth))
+if google_gmail_connections:
+    tool_registry.register(GoogleGmailTool(logger, google_gmail_connections))
+    tool_registry.register(GoogleGroupsTool(logger, google_gmail_connections))
     logger.info("Google Gmail and Groups tools registered")
 
 # Register semantic search tool if RAG is enabled
@@ -931,15 +921,19 @@ def _ndjson(obj: dict) -> str:
 # pattern in our integration tools' get_client() failure paths), we know the
 # server-side OAuth grant for <provider> is unusable — surface that to the
 # UI so the user sees a "reconnect" banner instead of a vague tool failure.
-_AUTH_REAUTH_RE = re.compile(r"/auth/(?P<provider>[a-z0-9_-]+)/authorize")
+_AUTH_REAUTH_RE = re.compile(
+    r"/auth/(?P<provider>[a-z0-9_-]+)/authorize(?:\?account=(?P<account>[a-z0-9]+))?"
+)
 
 
-def _detect_auth_required(result: str) -> str | None:
-    """Return the provider key if a tool result hints we need re-auth."""
+def _detect_auth_required(result: str) -> dict[str, str] | None:
+    """The provider (and account, if not the primary) a tool result says needs re-auth."""
     if not isinstance(result, str):
         return None
     match = _AUTH_REAUTH_RE.search(result)
-    return match.group("provider") if match else None
+    if not match:
+        return None
+    return {k: v for k, v in match.groupdict().items() if v}
 
 
 def _forward_llm_deltas(stream_gen):
@@ -1349,14 +1343,9 @@ def query():
                                 "duration_ms": execution_time_ms,
                             }
                         )
-                        auth_provider = _detect_auth_required(result)
-                        if auth_provider:
-                            yield _ndjson(
-                                {
-                                    "type": "auth_required",
-                                    "provider": auth_provider,
-                                }
-                            )
+                        auth_required = _detect_auth_required(result)
+                        if auth_required:
+                            yield _ndjson({"type": "auth_required", **auth_required})
 
                         # Extract exit code if shell command
                         exit_code = None
@@ -2164,8 +2153,9 @@ def toggle_checkbox():
 # OAuth Helpers
 # -------------------------
 
-# Pending OAuth flows keyed by service name (single-user, short-lived):
-# holds the CSRF `state` and the sanitized post-auth `return_to`.
+# Pending OAuth flows keyed by their CSRF `state` (single-user, short-lived; at
+# most one per grant): each holds the grant's token key ("service") and the
+# sanitized post-auth `return_to`.
 _oauth_pending: dict[str, dict[str, str]] = {}
 
 
@@ -2180,23 +2170,26 @@ def _sanitize_return_to(raw: str | None) -> str:
 
 
 def _begin_oauth_flow(service: str, state: str, return_to: str | None) -> None:
-    """Record the CSRF state + redirect target for a starting OAuth flow."""
-    _oauth_pending[service] = {
-        "state": state,
-        "return_to": _sanitize_return_to(return_to),
-    }
+    """Record the CSRF state + redirect target for a starting OAuth flow.
+
+    Replaces any flow still pending for the same grant.
+    """
+    for stale in [s for s, p in _oauth_pending.items() if p["service"] == service]:
+        del _oauth_pending[stale]
+    _oauth_pending[state] = {"service": service, "return_to": _sanitize_return_to(return_to)}
 
 
-def _finish_oauth_flow(service: str, state: str | None) -> str:
-    """Validate the returned CSRF state and pop the sanitized return_to.
+def _finish_oauth_flow(state: str | None, services: Iterable[str]) -> tuple[str, str]:
+    """Validate the returned CSRF state and pop the flow's grant and return_to.
 
     Raises:
-        PermissionError: if no flow is pending or the state doesn't match.
+        PermissionError: if no flow for one of `services` is pending under `state`.
     """
-    pending = _oauth_pending.pop(service, None)
-    if not pending or not state or not secrets.compare_digest(pending["state"], state):
+    pending = _oauth_pending.get(state) if state else None
+    if not pending or pending["service"] not in services:
         raise PermissionError("Invalid or missing OAuth state")
-    return pending["return_to"]
+    del _oauth_pending[state]
+    return pending["service"], pending["return_to"]
 
 
 def _oauth_success_html(service_name: str, message: str, return_to: str) -> str:
@@ -2282,7 +2275,7 @@ def ticktick_callback():
         return jsonify({"error": "No authorization code received"}), 400
 
     try:
-        return_to = _finish_oauth_flow("ticktick", state)
+        _, return_to = _finish_oauth_flow(state, {"ticktick"})
     except PermissionError:
         logger.warning("TickTick OAuth callback rejected: invalid/missing state")
         return jsonify({"error": "Invalid OAuth state"}), 400
@@ -2381,19 +2374,35 @@ def ticktick_disconnect():
 
 
 # -------------------------
-# Google Calendar OAuth Routes
+# Google OAuth Routes: Calendar and Gmail, for each configured account
 # -------------------------
 
+_GOOGLE_SLUGS = f"any({CALENDAR.slug!r}, {GMAIL.slug!r})"
+_GOOGLE_GRANTED = {
+    CALENDAR.key: "Claude can now access your Google Calendar.",
+    GMAIL.key: "Claude can now read Gmail, create drafts, and manage Google Group members.",
+}
 
-@app.route("/auth/google-calendar/authorize", methods=["GET"])
-def google_calendar_authorize():
-    """Initiate Google Calendar OAuth flow.
+
+def _google_grant(slug: str) -> GoogleConnection | None:
+    """The grant an /auth/<slug>/... request addresses: ?account=<key>, else the primary's."""
+    account = request.args.get("account") or PRIMARY
+    return next(
+        (g for g in _google_grants if g.service.slug == slug and g.account.key == account), None
+    )
+
+
+@app.route(f"/auth/<{_GOOGLE_SLUGS}:slug>/authorize", methods=["GET"])
+def google_authorize(slug: str):
+    """Initiate a Google OAuth flow for one account's Calendar or Gmail.
 
     Requires a valid JWT (header or ?token=) so only the authenticated user can start
-    the flow. Optional query param: return_to — relative URL to redirect to after auth.
+    the flow. Optional query params: account — an extra account's key (default: the
+    primary account); return_to — relative URL to redirect to after auth.
     """
-    if not google_oauth:
-        return jsonify({"error": "Google Calendar not configured"}), 503
+    grant = _google_grant(slug)
+    if not grant:
+        return jsonify({"error": "Google account not configured"}), 503
 
     auth_err = _check_auth(allow_query_token=True)
     if auth_err:
@@ -2402,9 +2411,8 @@ def google_calendar_authorize():
     return_to = request.args.get("return_to", "/")
 
     try:
-        auth_data = google_oauth.get_authorization_url()
-        _begin_oauth_flow("google_calendar", auth_data["state"], return_to)
-        # Use HTML redirect to avoid hot-reload middleware issues
+        auth_data = grant.oauth.get_authorization_url()
+        _begin_oauth_flow(grant.token_key, auth_data["state"], return_to)
         return f"""
         <html>
             <head>
@@ -2412,70 +2420,67 @@ def google_calendar_authorize():
                 <title>Redirecting to Google...</title>
             </head>
             <body style="font-family: sans-serif; padding: 40px; text-align: center;">
-                <p>Redirecting to Google Calendar authorization...</p>
+                <p>Redirecting to {grant.label} authorization...</p>
                 <p>If not redirected automatically, <a href="{auth_data['url']}">click here</a>.</p>
             </body>
         </html>
         """
     except Exception as e:
-        logger.error(f"Error initiating Google Calendar OAuth: {e}")
+        logger.error(f"Error initiating {grant.label} OAuth: {e}")
         return jsonify({"error": str(e)}), 500
 
 
-@app.route("/auth/google-calendar/callback", methods=["GET"])
-def google_calendar_callback():
-    """Handle Google Calendar OAuth callback."""
-    if not google_oauth:
-        return jsonify({"error": "Google Calendar not configured"}), 503
+@app.route(f"/auth/<{_GOOGLE_SLUGS}:slug>/callback", methods=["GET"])
+def google_callback(slug: str):
+    """Handle a Google OAuth callback; the pending flow's state says which account."""
+    from markupsafe import escape
 
     code = request.args.get("code")
     state = request.args.get("state")
     error = request.args.get("error")
 
     if error:
-        logger.error(f"Google Calendar OAuth error: {error}")
+        logger.error(f"Google OAuth error ({slug}): {error}")
         return jsonify({"error": error}), 400
 
     if not code:
         return jsonify({"error": "No authorization code received"}), 400
 
+    grants = {g.token_key: g for g in _google_grants if g.service.slug == slug}
     try:
-        return_to = _finish_oauth_flow("google_calendar", state)
+        token_key, return_to = _finish_oauth_flow(state, grants)
     except PermissionError:
-        logger.warning("Google Calendar OAuth callback rejected: invalid/missing state")
+        logger.warning(f"Google OAuth callback ({slug}) rejected: invalid/missing state")
         return jsonify({"error": "Invalid OAuth state"}), 400
+    grant = grants[token_key]
 
     db = None
     try:
-        # Exchange code for tokens
-        token_data = google_oauth.exchange_code(code)
+        token_data = grant.oauth.exchange_code(code)
 
-        # Store tokens in database
         db = get_db()
         OAuthRepository.save_token(
             db=db,
-            service="google_calendar",
+            service=grant.token_key,
             access_token=token_data["access_token"],
             refresh_token=token_data.get("refresh_token"),
             expires_at=token_data["expires_at"],
             scope=token_data.get("scope"),
         )
 
-        logger.info("Google Calendar OAuth completed successfully")
-        return _oauth_success_html(
-            "Google Calendar", "Claude can now access your Google Calendar.", return_to
-        )
+        logger.info(f"{grant.label} OAuth completed successfully")
+        return _oauth_success_html(grant.label, _GOOGLE_GRANTED[grant.service.key], return_to)
 
     except Exception as e:
-        logger.error(f"Error completing Google Calendar OAuth: {e}")
+        logger.error(f"Error completing {grant.label} OAuth: {e}")
         return (
             f"""
         <html>
-            <head><title>Google Calendar Connection Error</title></head>
+            <head><title>{escape(grant.label)} Connection Error</title></head>
             <body style="font-family: sans-serif; padding: 40px; text-align: center;">
                 <h1 style="color: #f44336;">✗ Connection Failed</h1>
-                <p>Error: {str(e)}</p>
-                <p><a href="/auth/google-calendar/authorize">Try again</a></p>
+                <p>Error: {escape(str(e))}</p>
+                <p><a href="{escape(grant.route('authorize'))}">Try again</a></p>
             </body>
         </html>
         """,
@@ -2486,231 +2491,80 @@ def google_calendar_callback():
             db.close()
 
 
-@app.route("/auth/google-calendar/status", methods=["GET"])
-def google_calendar_status():
-    """Check Google Calendar connection status."""
-    if auth_manager:
-        token = request.headers.get("Authorization", "").replace("Bearer ", "")
-        if not auth_manager.verify_token(token):
-            return jsonify({"error": "Invalid token"}), 401
-
-    db = None
-    try:
-        db = get_db()
-        token = OAuthRepository.get_token(db, "google_calendar")
-
-        if token:
-            return jsonify(OAuthRepository.connection_status(token))
-        return jsonify({"connected": False})
-
-    except Exception as e:
-        logger.error(f"Error checking Google Calendar status: {e}")
-        return jsonify({"error": str(e)}), 500
-    finally:
-        if db is not None:
-            db.close()
-
-
-@app.route("/auth/google-calendar/disconnect", methods=["POST"])
-def google_calendar_disconnect():
-    """Disconnect Google Calendar."""
-    if auth_manager:
-        token = request.headers.get("Authorization", "").replace("Bearer ", "")
-        if not auth_manager.verify_token(token):
-            return jsonify({"error": "Invalid token"}), 401
-
-    db = None
-    try:
-        db = get_db()
-        deleted = OAuthRepository.delete_token(db, "google_calendar")
-
-        if deleted:
-            logger.info("Google Calendar disconnected")
-            return jsonify({"status": "success", "message": "Google Calendar disconnected"})
-        else:
-            return jsonify({"error": "Google Calendar not connected"}), 404
-
-    except Exception as e:
-        logger.error(f"Error disconnecting Google Calendar: {e}")
-        return jsonify({"error": str(e)}), 500
-    finally:
-        if db is not None:
-            db.close()
-
-
-# -------------------------
-# Google Gmail OAuth Routes
-# -------------------------
-
-
-@app.route("/auth/google-gmail/authorize", methods=["GET"])
-def google_gmail_authorize():
-    """Initiate Google Gmail OAuth flow.
-
-    Requires a valid JWT (header or ?token=) so only the authenticated user can start
-    the flow. Optional query param: return_to — relative URL to redirect to after auth.
-    """
-    if not google_gmail_oauth:
-        return jsonify({"error": "Google Gmail not configured"}), 503
-
-    auth_err = _check_auth(allow_query_token=True)
+@app.route(f"/auth/<{_GOOGLE_SLUGS}:slug>/status", methods=["GET"])
+def google_status(slug: str):
+    """Check one account's Calendar or Gmail connection status (?account=<key>)."""
+    auth_err = _check_auth()
     if auth_err:
         return auth_err
 
-    return_to = request.args.get("return_to", "/")
-
-    try:
-        auth_data = google_gmail_oauth.get_authorization_url()
-        _begin_oauth_flow("google_gmail", auth_data["state"], return_to)
-        return f"""
-        <html>
-            <head>
-                <meta http-equiv="refresh" content="0;url={auth_data['url']}" />
-                <title>Redirecting to Google...</title>
-            </head>
-            <body style="font-family: sans-serif; padding: 40px; text-align: center;">
-                <p>Redirecting to Google Gmail authorization...</p>
-                <p>If not redirected automatically, <a href="{auth_data['url']}">click here</a>.</p>
-            </body>
-        </html>
-        """
-    except Exception as e:
-        logger.error(f"Error initiating Google Gmail OAuth: {e}")
-        return jsonify({"error": str(e)}), 500
-
-
-@app.route("/auth/google-gmail/callback", methods=["GET"])
-def google_gmail_callback():
-    """Handle Google Gmail OAuth callback."""
-    if not google_gmail_oauth:
-        return jsonify({"error": "Google Gmail not configured"}), 503
-
-    code = request.args.get("code")
-    state = request.args.get("state")
-    error = request.args.get("error")
-
-    if error:
-        logger.error(f"Google Gmail OAuth error: {error}")
-        return jsonify({"error": error}), 400
-
-    if not code:
-        return jsonify({"error": "No authorization code received"}), 400
-
-    try:
-        return_to = _finish_oauth_flow("google_gmail", state)
-    except PermissionError:
-        logger.warning("Google Gmail OAuth callback rejected: invalid/missing state")
-        return jsonify({"error": "Invalid OAuth state"}), 400
-
-    db = None
-    try:
-        token_data = google_gmail_oauth.exchange_code(code)
-
-        db = get_db()
-        OAuthRepository.save_token(
-            db=db,
-            service="google_gmail",
-            access_token=token_data["access_token"],
-            refresh_token=token_data.get("refresh_token"),
-            expires_at=token_data["expires_at"],
-            scope=token_data.get("scope"),
-        )
-
-        logger.info("Google Gmail OAuth completed successfully")
-        return _oauth_success_html(
-            "Gmail",
-            "Claude can now read Gmail, create drafts, and manage Google Group members.",
-            return_to,
-        )
-
-    except Exception as e:
-        logger.error(f"Error completing Google Gmail OAuth: {e}")
-        return (
-            f"""
-        <html>
-            <head><title>Gmail Connection Error</title></head>
-            <body style="font-family: sans-serif; padding: 40px; text-align: center;">
-                <h1 style="color: #f44336;">✗ Connection Failed</h1>
-                <p>Error: {str(e)}</p>
-                <p><a href="/auth/google-gmail/authorize">Try again</a></p>
-            </body>
-        </html>
-        """,
-            500,
-        )
-    finally:
-        if db is not None:
-            db.close()
-
-
-@app.route("/auth/google-gmail/status", methods=["GET"])
-def google_gmail_status():
-    """Check Google Gmail connection status."""
-    if auth_manager:
-        token = request.headers.get("Authorization", "").replace("Bearer ", "")
-        if not auth_manager.verify_token(token):
-            return jsonify({"error": "Invalid token"}), 401
+    grant = _google_grant(slug)
+    if not grant:
+        return jsonify({"connected": False})
 
     db = None
     try:
         db = get_db()
-        token = OAuthRepository.get_token(db, "google_gmail")
+        token = OAuthRepository.get_token(db, grant.token_key)
 
         if token:
             return jsonify(OAuthRepository.connection_status(token))
         return jsonify({"connected": False})
 
     except Exception as e:
-        logger.error(f"Error checking Gmail status: {e}")
+        logger.error(f"Error checking {grant.label} status: {e}")
         return jsonify({"error": str(e)}), 500
     finally:
         if db is not None:
             db.close()
 
 
-@app.route("/auth/google-gmail/disconnect", methods=["POST"])
-def google_gmail_disconnect():
-    """Disconnect Gmail."""
-    if auth_manager:
-        token = request.headers.get("Authorization", "").replace("Bearer ", "")
-        if not auth_manager.verify_token(token):
-            return jsonify({"error": "Invalid token"}), 401
+@app.route(f"/auth/<{_GOOGLE_SLUGS}:slug>/disconnect", methods=["POST"])
+def google_disconnect(slug: str):
+    """Disconnect one account's Calendar or Gmail (?account=<key>)."""
+    auth_err = _check_auth()
+    if auth_err:
+        return auth_err
+
+    grant = _google_grant(slug)
+    if not grant:
+        return jsonify({"error": "Google account not configured"}), 404
 
     db = None
     try:
         db = get_db()
-        deleted = OAuthRepository.delete_token(db, "google_gmail")
-
-        if deleted:
-            logger.info("Gmail disconnected")
-            return jsonify({"status": "success", "message": "Gmail disconnected"})
-        else:
-            return jsonify({"error": "Gmail not connected"}), 404
+        if OAuthRepository.delete_token(db, grant.token_key):
+            logger.info(f"{grant.label} disconnected")
+            return jsonify({"status": "success", "message": f"{grant.label} disconnected"})
+        return jsonify({"error": f"{grant.label} not connected"}), 404
 
     except Exception as e:
-        logger.error(f"Error disconnecting Gmail: {e}")
+        logger.error(f"Error disconnecting {grant.label}: {e}")
         return jsonify({"error": str(e)}), 500
     finally:
         if db is not None:
             db.close()
 
 
-# Map of (db_provider_key, label, authorize_url) for the aggregate status
-# endpoint, which reports the same connection_status as /auth/<provider>/status.
-_INTEGRATIONS = [
-    ("ticktick", "TickTick", "/auth/ticktick/authorize"),
-    ("google_calendar", "Google Calendar", "/auth/google-calendar/authorize"),
-    ("google_gmail", "Gmail", "/auth/google-gmail/authorize"),
-]
+def _integrations() -> list[dict[str, str]]:
+    """Every OAuth grant: its token key, label, and /auth routes."""
+
+    def entry(key: str, label: str, route: Callable[[str], str]) -> dict[str, str]:
+        urls = {f"{action}_url": route(action) for action in ("authorize", "status", "disconnect")}
+        return {"key": key, "label": label, **urls}
+
+    return [entry("ticktick", "TickTick", lambda action: f"/auth/ticktick/{action}")] + [
+        entry(g.token_key, g.label, g.route) for g in _google_grants
+    ]
 
 
 @app.route("/api/integrations/status", methods=["GET"])
 def integrations_status():
     """Return connection status for every OAuth integration in one call.
 
-    Used by the chat UI to render a "needs re-auth" chip without three
-    separate round-trips. Each entry mirrors the per-provider status
-    endpoint shape, plus a label and authorize_url for direct linking.
+    Used by the chat UI's "needs re-auth" chip and the Settings connection
+    cards. Each entry mirrors the per-provider status endpoint shape, plus a
+    label and the grant's authorize/status/disconnect URLs.
     """
     if auth_manager:
         token = request.headers.get("Authorization", "").replace("Bearer ", "")
@@ -2720,8 +2574,8 @@ def integrations_status():
     integrations = []
     db = get_db()
     try:
-        for key, label, authorize_url in _INTEGRATIONS:
-            entry = {"key": key, "label": label, "authorize_url": authorize_url}
+        for entry in _integrations():
+            key = entry["key"]
             try:
                 token = OAuthRepository.get_token(db, key)
                 if token:

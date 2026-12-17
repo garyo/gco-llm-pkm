@@ -43,6 +43,15 @@ export interface OAuthStatus {
   expires_at?: string | null;
 }
 
+/** One OAuth grant, as /api/integrations/status lists it. */
+export interface Integration extends OAuthStatus {
+  key: string;
+  label: string;
+  authorize_url: string;
+  status_url: string;
+  disconnect_url: string;
+}
+
 export interface LearnedRule {
   id: number;
   rule_type: string;

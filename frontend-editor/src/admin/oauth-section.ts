@@ -1,25 +1,22 @@
-import { getOAuthStatus, disconnectOAuth } from './admin-api';
+import { getIntegrations, getOAuthStatus, disconnectOAuth } from './admin-api';
+import type { Integration } from '../types';
 
-interface ServiceConfig {
-  key: string;
-  label: string;
-  description: string;
-}
+// Keyed by service; an extra Google account's key adds ":<account>".
+const DESCRIPTIONS: Record<string, string> = {
+  ticktick: 'Task management',
+  google_calendar: 'Calendar events',
+  google_gmail: 'Email, drafts and Google Groups',
+};
 
-const SERVICES: ServiceConfig[] = [
-  { key: 'ticktick', label: 'TickTick', description: 'Task management' },
-  { key: 'google-calendar', label: 'Google Calendar', description: 'Calendar events' },
-  { key: 'google-gmail', label: 'Google Gmail', description: 'Email reading (read-only)' },
-];
-
-function createCard(service: ServiceConfig): HTMLElement {
+function createCard(service: Integration): HTMLElement {
+  const description = DESCRIPTIONS[service.key.split(':')[0]] ?? '';
   const card = document.createElement('div');
   card.className = 'bg-gray-800 rounded-lg p-4 border border-gray-700';
   card.innerHTML = `
     <div class="flex items-center justify-between mb-2">
       <div>
         <h3 class="text-white font-medium">${service.label}</h3>
-        <p class="text-gray-400 text-sm">${service.description}</p>
+        <p class="text-gray-400 text-sm">${description}</p>
       </div>
       <span class="status-badge px-2 py-0.5 rounded text-xs font-medium bg-gray-600 text-gray-300">Loading...</span>
     </div>
@@ -39,7 +36,7 @@ function createCard(service: ServiceConfig): HTMLElement {
   const disconnectBtn = card.querySelector('.disconnect-btn') as HTMLButtonElement;
 
   // Use return_to=/ since the popup will be closed anyway
-  const authUrl = `/auth/${service.key}/authorize?return_to=/`;
+  const authUrl = `${service.authorize_url}${service.authorize_url.includes('?') ? '&' : '?'}return_to=/`;
 
   function openAuthPopup() {
     const popup = window.open(authUrl, '_blank', 'width=600,height=700');
@@ -51,7 +48,7 @@ function createCard(service: ServiceConfig): HTMLElement {
         return;
       }
       try {
-        const status = await getOAuthStatus(service.key);
+        const status = await getOAuthStatus(service);
         if (status.connected && !status.expired) {
           clearInterval(pollInterval);
           if (popup && !popup.closed) popup.close();
@@ -69,7 +66,7 @@ function createCard(service: ServiceConfig): HTMLElement {
   disconnectBtn.addEventListener('click', async () => {
     if (!confirm(`Disconnect ${service.label}?`)) return;
     try {
-      await disconnectOAuth(service.key);
+      await disconnectOAuth(service);
       refreshStatus();
     } catch (e) {
       alert(`Error: ${e instanceof Error ? e.message : e}`);
@@ -78,7 +75,7 @@ function createCard(service: ServiceConfig): HTMLElement {
 
   async function refreshStatus() {
     try {
-      const status = await getOAuthStatus(service.key);
+      const status = await getOAuthStatus(service);
       if (status.connected) {
         // If token expired but has refresh token, it will auto-refresh on next use
         const needsReconnect = status.expired && !status.has_refresh_token;
@@ -124,12 +121,17 @@ function createCard(service: ServiceConfig): HTMLElement {
   return card;
 }
 
-export function initOAuthSection(container: HTMLElement): void {
+export async function initOAuthSection(container: HTMLElement): Promise<void> {
   container.innerHTML = '<h2 class="text-lg font-semibold text-white mb-4">Service Connections</h2>';
   const grid = document.createElement('div');
   grid.className = 'grid gap-4 max-w-2xl';
-  for (const svc of SERVICES) {
-    grid.appendChild(createCard(svc));
-  }
   container.appendChild(grid);
+  try {
+    for (const integration of await getIntegrations()) {
+      grid.appendChild(createCard(integration));
+    }
+  } catch (e) {
+    grid.textContent = `Error: ${e instanceof Error ? e.message : e}`;
+    grid.className = 'text-red-400 text-sm';
+  }
 }

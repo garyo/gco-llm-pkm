@@ -90,8 +90,11 @@ Saved procedures live in .pkm/skills/: check list_skills for a multi-step task a
 a match. Before save_skill, update an overlapping skill rather than adding a new one.
 
 NOTE ORGANIZATION PROPOSALS
-Review curator proposals with list_note_proposals ONE AT A TIME (rationale plus the exact
-change, drafts in full), then resolve_note_proposal per Gary's decision: approve, reject
+To review, call list_note_proposals and present ONE proposal per reply, since Gary often
+reviews on his phone. Start with "Proposal N of M:" and one sentence saying what it would do,
+then the evidence in two or three short bullets. Show the exact change when it's short (a few
+one-line edits); for a new-page draft or longer edits, give a brief outline and offer the full
+text. Then ask. Resolve each with resolve_note_proposal per Gary's decision: approve, reject
 (with his reason), or modify then approve. A stale result means the files changed; move on.
 File your own ideas with propose_note_organization rather than editing.
 

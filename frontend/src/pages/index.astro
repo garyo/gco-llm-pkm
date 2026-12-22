@@ -656,9 +656,11 @@ import EditorInterface from '../components/EditorInterface.astro';
     checkPendingProposals();
   });
 
-  // Follow streaming output only while the reader is at the bottom, so a long
-  // answer can be read from its start while the rest arrives.
+  // Follow streaming output only while the reader is at the bottom, and only
+  // until the start of the reply reaches the top of the view, so a long answer
+  // can be read from its start while the rest arrives.
   const STICK_THRESHOLD_PX = 80;
+  const ANCHOR_MARGIN_PX = 8;
   const latestPill = document.getElementById('latest-pill')!;
   let stickToBottom = true;
 
@@ -669,8 +671,24 @@ import EditorInterface from '../components/EditorInterface.astro';
   }
 
   function followOutput() {
-    if (stickToBottom) chat.scrollTop = chat.scrollHeight;
-    else latestPill.classList.remove('hidden');
+    if (!stickToBottom) {
+      latestPill.classList.remove('hidden');
+      return;
+    }
+    const bottom = chat.scrollHeight - chat.clientHeight;
+    const anchor = currentStreaming?.container;
+    if (!anchor) {
+      chat.scrollTop = bottom;
+      return;
+    }
+    const anchorTop =
+      chat.scrollTop +
+      anchor.getBoundingClientRect().top -
+      chat.getBoundingClientRect().top -
+      ANCHOR_MARGIN_PX;
+    // Past the anchor already means the reader scrolled down on purpose: keep following.
+    // (The 1px slack absorbs sub-pixel rounding of scrollTop.)
+    chat.scrollTop = anchorTop < chat.scrollTop - 1 ? bottom : Math.min(bottom, anchorTop);
   }
 
   chat.addEventListener('scroll', () => {

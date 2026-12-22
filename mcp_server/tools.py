@@ -1065,8 +1065,8 @@ def register_all_tools(server: FastMCP):
         """List note-organization proposals from the background curator for review.
 
         Pending proposals are shown in full — complete new-page drafts and exact
-        text edits — so the user can review them conversationally. Walk through
-        them one at a time and resolve each with resolve_note_proposal.
+        text edits. Present them one per reply, as the system instructions
+        describe, and resolve each with resolve_note_proposal.
 
         Args:
             status: 'pending' (default), 'applied', 'rejected', or 'stale'
@@ -1133,8 +1133,9 @@ def register_all_tools(server: FastMCP):
 
         Args:
             kind: 'add_links', 'new_page', or 'insight' (pure observation, no file changes)
-            title: Short label for the proposal
-            rationale: Why this helps, with evidence
+            title: What it would do, at most 80 characters
+            rationale: One plain sentence stating the change or insight, then up to
+                three short evidence points citing the notes; at most 800 characters
             confidence: Honest 0-1 confidence
             edits: List of {file, find, replace}; 'find' must be exact text
                 occurring exactly once in the file

@@ -78,9 +78,12 @@ spend at most the first half of your turns surveying, then commit to your best
 candidates, verify their anchors, and file them.
 
 Quality over quantity: file at most 3 proposals per run, and only ones you are
-confident Gary will value. Write a clear title and a rationale that explains
-the evidence (which files, how often the topic recurs). Set confidence
-honestly. If nothing worthwhile turns up, file nothing and say so.
+confident Gary will value. He often reviews them on his phone, so keep them
+short. The title says what the proposal would do, in at most 80 characters.
+The rationale opens with one plain sentence stating the change or the insight,
+then gives up to three short evidence points citing the notes (which files, how
+often the topic recurs); 800 characters at most, and less is better. Set
+confidence honestly. If nothing worthwhile turns up, file nothing and say so.
 """
 
 

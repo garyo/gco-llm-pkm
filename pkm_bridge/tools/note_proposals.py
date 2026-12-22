@@ -12,6 +12,10 @@ from ..anchored_edits import FIND_SCHEMA
 from ..file_editor import FileEditor
 from .base import BaseTool
 
+# Proposals are often reviewed on a phone: keep each one readable at a glance.
+TITLE_MAX_CHARS = 80
+RATIONALE_MAX_CHARS = 800
+
 EDITS_SCHEMA = {
     "type": "array",
     "description": "Text edits, each anchored to exact unique text in the target file",
@@ -127,11 +131,18 @@ class ProposeNoteOrganizationTool(_ProposalToolBase):
                 "kind": {"type": "string", "enum": ["add_links", "new_page", "insight"]},
                 "title": {
                     "type": "string",
-                    "description": "Short label, e.g. 'Create Woodworking Projects page'",
+                    "description": (
+                        f"What it would do, at most {TITLE_MAX_CHARS} characters, "
+                        "e.g. 'Create a Woodworking Projects page'"
+                    ),
                 },
                 "rationale": {
                     "type": "string",
-                    "description": "Why this helps, with evidence (files, recurrence)",
+                    "description": (
+                        "One plain sentence stating the change or the insight, then up to "
+                        "three short evidence points citing the notes. At most "
+                        f"{RATIONALE_MAX_CHARS} characters."
+                    ),
                 },
                 "confidence": {
                     "type": "number",
@@ -161,6 +172,18 @@ class ProposeNoteOrganizationTool(_ProposalToolBase):
         rationale = params.get("rationale", "").strip()
         if not title or not rationale:
             return "❌ Error: title and rationale are required"
+        too_long = [
+            f"{name} is {len(text)} characters; keep it under {limit}"
+            for name, text, limit in (
+                ("title", title, TITLE_MAX_CHARS),
+                ("rationale", rationale, RATIONALE_MAX_CHARS),
+            )
+            if len(text) > limit
+        ]
+        if too_long:
+            return "❌ Proposal refused — shorten and retry:\n" + "\n".join(
+                f"- {p}" for p in too_long
+            )
 
         payload = _build_payload(params)
         problems = validate_payload(kind, payload, self.editor)

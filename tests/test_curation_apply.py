@@ -276,3 +276,31 @@ class TestProposalSource:
         payload = {"edits": [link_edit(), link_edit(find="dovetail jig today", replace="x")]}
         problems = validate_payload("add_links", payload, editor)
         assert any("overlaps" in p for p in problems)
+
+
+class TestProposalLength:
+    """Proposals stay short enough to review on a phone."""
+
+    @pytest.fixture
+    def propose(self, tmp_path):
+        from pkm_bridge.tools import note_proposals
+
+        tool = note_proposals.ProposeNoteOrganizationTool(LOGGER, tmp_path / "org")
+
+        def propose(title: str, rationale: str) -> str:
+            return tool.execute({"kind": "insight", "title": title, "rationale": rationale})
+
+        return propose
+
+    def test_long_title_and_rationale_are_refused(self, propose):
+        result = propose("t" * 81, "r" * 801)
+        assert "refused" in result
+        assert "title is 81 characters" in result
+        assert "rationale is 801 characters" in result
+
+    def test_at_the_limits_passes_the_length_check(self, propose, monkeypatch):
+        from pkm_bridge.curation import apply
+
+        monkeypatch.setattr(apply, "validate_payload", lambda *a: ["stop here"])
+        result = propose("t" * 80, "r" * 800)
+        assert "stop here" in result
